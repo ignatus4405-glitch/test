@@ -16,7 +16,7 @@ jobs:
       matrix:
         # Windows PowerShell 5.1 и PowerShell 7 — обе версии указаны в README.
         shell: [powershell, pwsh]
-    name: tests (${{ matrix.shell }})
+    name: tests-${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v4
 
