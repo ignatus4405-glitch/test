@@ -1,0 +1,41 @@
+name: tests
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '*.ps1'
+      - 'tests/**'
+      - '.github/workflows/test.yml'
+
+jobs:
+  parse-and-test:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows PowerShell 5.1 и PowerShell 7 — обе версии указаны в README.
+        shell: [powershell, pwsh]
+    name: tests-${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse scripts
+        shell: ${{ matrix.shell }}
+        run: |
+          $failed = $false
+          foreach ($file in @('Sync-Time.ps1', 'Get-AppCrashInfo.ps1')) {
+            $parseErrors = $null
+            $tokens = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path $PWD $file), [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors) {
+              $failed = $true
+              $parseErrors | ForEach-Object { Write-Host "$file : $($_.Message)" }
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Run AppCrashInfo tests
+        shell: ${{ matrix.shell }}
+        run: .\tests\Test-AppCrashInfo.ps1
