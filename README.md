@@ -54,7 +54,7 @@ foreach ($root in @('HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\Loc
 }
 ```
 
-Ветка `Wow6432Node` нужна для 32-разрядных приложений: без неё Windows может не найти настройки. После сбора данных удаляют оба ключа `...\LocalDumps\scheduler.exe`.
+Ключ в ветке `Wow6432Node` нужен для 32-разрядных приложений: 64-разрядный `reg.exe` по умолчанию пишет в первый ключ. После сбора данных удаляют оба ключа `...\LocalDumps\scheduler.exe`.
 
 `DumpType=2` — полный дамп: для 32-разрядного процесса он занимает сотни мегабайт, поэтому в `DumpFolder` нужно свободное место, а `DumpCount` ограничивает их число. Если `DumpFolder` не задан, дампы службы пишутся в профиль её учётной записи, а для `LocalSystem` — в `%WINDIR%\System32\Config\SystemProfile\CrashDumps`.
 
