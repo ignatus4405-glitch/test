@@ -139,8 +139,18 @@ $null = New-FakeModuleCopy $fakeModulePath
 $sceneData.ModulePath = $fakeModulePath
 $sceneData.ApplicationPath = $fakeModulePath
 
+# Запись со свойствами-строками: модуль подделан во временном каталоге, поэтому
+# версия из события совпадает с файлом на диске.
 $sceneRecord = New-MockRecord -RecordId 4242 -TimeCreated $sceneTime -Data $sceneData
-$typedRecord = New-MockRecord -RecordId 4243 -TimeCreated ($sceneTime.AddHours(-1)) -Data $sceneData -TypedProperties
+
+# Запись с типизированными свойствами для настоящего C:\Windows\System32\USER32.dll:
+# версия из события заведомо не совпадает с файлом, поэтому проверяется ветка
+# «модуль обновили после сбоя» и показ версии из события.
+$typedData = $sceneData.Clone()
+$typedData.ModulePath = 'C:\Windows\System32\USER32.dll'
+$typedData.ApplicationPath = 'D:\ConsPlusBel\RobotCons\scheduler.exe'
+$typedData.ModuleVersion = '10.0.14393.8244'
+$typedRecord = New-MockRecord -RecordId 4243 -TimeCreated ($sceneTime.AddHours(-1)) -Data $typedData -TypedProperties
 
 $otherData = $sceneData.Clone()
 $otherData.ApplicationName = 'explorer.exe'
@@ -150,9 +160,15 @@ $otherRecord = New-MockRecord -RecordId 4244 -TimeCreated ($sceneTime.AddDays(-2
 $earlierData = $sceneData.Clone()
 $earlierRecord = New-MockRecord -RecordId 4245 -TimeCreated ($sceneTime.AddDays(-5)) -Data $earlierData
 
+# Событие той же программы, но версия модуля в событии другая: проверяется
+# текст «в событии указана ...» именно для версии из события.
+$changedData = $typedData.Clone()
+$changedData.ModuleVersion = '10.0.14393.9999'
+$changedRecord = New-MockRecord -RecordId 4250 -TimeCreated $sceneTime -Data $changedData -TypedProperties
+
 # Состояние подмены: какие записи считать историей и что вернуть по умолчанию.
-$script:primaryRecord = $typedRecord
-$script:historyRecords = @($sceneRecord, $typedRecord, $otherRecord, $earlierRecord)
+$script:primaryRecord = $sceneRecord
+$script:historyRecords = @($typedRecord, $otherRecord, $earlierRecord)
 
 function Get-WinEvent {
     [CmdletBinding()]
@@ -165,6 +181,7 @@ function Get-WinEvent {
 
     if ($FilterXPath) {
         if ($FilterXPath -match 'EventRecordID=4242') { return @($sceneRecord) }
+        if ($FilterXPath -match 'EventRecordID=4243') { return @($typedRecord) }
         if ($FilterXPath -match 'EventRecordID=4250') { return @($changedRecord) }
         return @()
     }
@@ -173,11 +190,6 @@ function Get-WinEvent {
     }
     return @($script:primaryRecord)
 }
-
-# Событие той же программы, но модуль на диске успели обновить.
-$changedData = $sceneData.Clone()
-$changedData.ModuleVersion = '10.0.14393.9999'
-$changedRecord = New-MockRecord -RecordId 4250 -TimeCreated $sceneTime -Data $changedData
 
 function Get-CimInstance {
     [CmdletBinding()]
@@ -212,11 +224,31 @@ function Get-Process {
     }
 }
 
+function Get-ItemProperty {
+    [CmdletBinding()]
+    param([string]$Path)
+
+    # На Windows эти ключи читаются по-настоящему; на других платформах
+    # возвращаются значения теста, чтобы проверить строку про сборку.
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        Microsoft.PowerShell.Management\Get-ItemProperty -Path $Path
+        return
+    }
+    if ($Path -like '*CurrentVersion*') {
+        return [pscustomobject]@{
+            ProductName  = 'Windows Server 2016 Standard'
+            CurrentBuild = '14393'
+            UBR          = 8244
+        }
+    }
+    return [pscustomobject]@{ Windows = 'SystemRoot\system32\csrss.exe ObjectDirectory=\Windows SharedSection=1024,20480,768 Windows=On SubSystemType=Windows' }
+}
+
 $scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'Get-AppCrashInfo.ps1'
 $output = (& $scriptPath -Days 30 -SkipPlatformCheck 3>&1 6>&1 | Out-String)
 
 Write-Host 'Последнее событие, свойства-строки:'
-Assert-Contains $output 'запись 4243' 'по умолчанию берётся последняя запись'
+Assert-Contains $output 'запись 4242' 'по умолчанию берётся последняя запись'
 Assert-Contains $output 'scheduler.exe' 'приложение показано'
 Assert-Contains $output '0xc0000005' 'код исключения в hex'
 Assert-Contains $output 'STATUS_ACCESS_VIOLATION' 'код расшифрован'
@@ -226,32 +258,40 @@ Assert-Contains $output 'explorer.exe' 'другие приложения в т�
 Assert-Contains $output 'сеанс 0' 'замечен процесс в сеансе 0'
 Assert-Contains $output 'от имени LocalSystem' 'служба распознана'
 Assert-Contains $output 'USER32.dll — системный модуль' 'модуль классифицирован как системный'
+Assert-Contains $output 'Windows Server 2016' 'версия Windows показана'
+Assert-Contains $output 'сборка 14393.8244' 'сборка Windows и таблица обновлений'
+Assert-Contains $output 'KB5062560' 'обновление по ревизии 8244 определено'
+Assert-Contains $output 'Desktop heap: SharedSection: интерактивный 20480 КБ, неинтерактивный 768 КБ' 'desktop heap разобран'
 
 Write-Host ''
-$typedOutput = (& $scriptPath -RecordId 4242 -Days 30 -SkipPlatformCheck 3>&1 6>&1 | Out-String)
+$typedOutput = (& $scriptPath -RecordId 4243 -Days 30 -SkipPlatformCheck 3>&1 6>&1 | Out-String)
 
 Write-Host 'Запись по номеру, типизированные свойства:'
-Assert-Contains $typedOutput 'запись 4242' 'запись выбрана по RecordId'
+Assert-Contains $typedOutput 'запись 4243' 'запись выбрана по RecordId'
 Assert-Contains $typedOutput '0xc0000005' 'код исключения не превратился в -1073741819'
 Assert-NotContains $typedOutput '-1073741819' 'десятичный код не показывается'
 Assert-Contains $typedOutput 'Идентификатор 2554' 'идентификатор процесса в hex'
 $expectedStart = '{0:yyyy-MM-dd HH:mm:ss}' -f [datetime]::FromFileTime([Convert]::ToInt64($sceneData.ProcessStartTime, 16))
 Assert-Contains $typedOutput 'Файл модуля на диске' 'версия модуля сверена с файлом на диске'
+Assert-Contains $typedOutput 'уже имеет версию' 'расхождение с версией из события распознано'
 Assert-Contains $typedOutput $expectedStart 'время запуска процесса расшифровано из FILETIME'
 
 Write-Host ''
-Write-Host 'Модуль обновили после сбоя:'
+Write-Host 'Версия модуля в событии другая:'
 $script:historyRecords = @()
 $changedOutput = (& $scriptPath -RecordId 4250 -Days 30 -SkipPlatformCheck 3>&1 6>&1 | Out-String)
-Assert-Contains $changedOutput 'уже имеет версию' 'расхождение версий распознано'
 Assert-Contains $changedOutput 'в событии указана 10.0.14393.9999' 'версия из события показана'
 
 Write-Host ''
 $script:processAlive = $false
-$goneOutput = (& $scriptPath -RecordId 4242 -Days 30 -SkipPlatformCheck 3>&1 6>&1 | Out-String)
+$goneOutput = (& $scriptPath -RecordId 4243 -Days 30 -SkipPlatformCheck 3>&1 6>&1 | Out-String)
 Write-Host 'Процесс уже завершён:'
 Assert-Contains $goneOutput 'уже завершён' 'завершённый процесс не путается с чужим'
-Assert-NotContains $goneOutput 'сеанс 0' 'сведения о живом процессе не появляются'
+Assert-NotContains $goneOutput 'дескрипторов' 'сведения о живом процессе не появляются'
+
+if (Test-Path -LiteralPath $script:fakeWindows) {
+    Remove-Item -LiteralPath $script:fakeWindows -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Write-Host ''
 if ($script:failures -gt 0) {

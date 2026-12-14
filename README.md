@@ -32,18 +32,24 @@
 ```powershell
 $dump = 'C:\CrashDumps\scheduler'
 New-Item -ItemType Directory -Path $dump -Force | Out-Null
-# Полное имя утилиты берётся из каталога, который перенаправляет 32-разрядный процесс.
+# Sysnative — псевдоним 64-разрядного System32 для 32-разрядного PowerShell.
 $exe = Join-Path $env:WINDIR 'Sysnative\reg.exe'
 if (-not (Test-Path $exe)) { $exe = Join-Path $env:WINDIR 'System32\reg.exe' }
-& $exe add 'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\scheduler.exe' /f
-& $exe add 'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\scheduler.exe' /v DumpFolder /t REG_EXPAND_SZ /d $dump /f
-& $exe add 'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\scheduler.exe' /v DumpCount /t REG_DWORD /d 5 /f
-& $exe add 'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\scheduler.exe' /v DumpType /t REG_DWORD /d 2 /f
+foreach ($root in @('HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps',
+        'HKLM\SOFTWARE\Wow6432Node\Microsoft\Windows\Windows Error Reporting\LocalDumps')) {
+    $key = "$root\scheduler.exe"
+    & $exe add $key /f
+    & $exe add $key /v DumpFolder /t REG_EXPAND_SZ /d $dump /f
+    & $exe add $key /v DumpCount /t REG_DWORD /d 5 /f
+    & $exe add $key /v DumpType /t REG_DWORD /d 2 /f
+}
 ```
 
-`DumpType=2` — полный дамп: для 32-разрядного процесса он занимает сотни мегабайт, поэтому в `DumpFolder` нужно свободное место, а `DumpCount` ограничивает их число. После сбора данных ключ `LocalDumps\scheduler.exe` удаляют, чтобы дампы не копились. Дампы службы пишутся в профиль её учётной записи, а для `LocalSystem` — в `%WINDIR%\System32\Config\SystemProfile\CrashDumps`, если `DumpFolder` не задан.
+Ветка `Wow6432Node` нужна для 32-разрядных приложений: без неё Windows может не найти настройки. После сбора данных удаляют оба ключа `...\LocalDumps\scheduler.exe`.
 
-Если нужно оценить утечку ресурсов до сбоя, снимайте дескрипторы и объекты GDI/USER процесса через равные промежутки (например, раз в час) и стройте график:
+`DumpType=2` — полный дамп: для 32-разрядного процесса он занимает сотни мегабайт, поэтому в `DumpFolder` нужно свободное место, а `DumpCount` ограничивает их число. Если `DumpFolder` не задан, дампы службы пишутся в профиль её учётной записи, а для `LocalSystem` — в `%WINDIR%\System32\Config\SystemProfile\CrashDumps`.
+
+Если нужно оценить утечку ресурсов до сбоя, снимайте показатели процесса через равные промежутки (например, раз в час) и стройте график:
 
 ```powershell
 Get-Process scheduler | Select-Object Id, HandleCount, WorkingSet64
@@ -67,7 +73,7 @@ $p = Get-Process scheduler
 }
 ```
 
-Рост этих чисел без стабилизации — довод в пользу утечки в приложении. Значения, близкие к десяти тысячам на процесс, уже подозрительны: стандартный лимит — 10 000 объектов GDI и 10 000 объектов USER на процесс.
+Рост этих чисел без стабилизации — довод в пользу утечки в приложении. Значение, близкое к 10 000 на процесс, уже подозрительно: столько объектов GDI и USER по умолчанию может создать один процесс, после чего новые вызовы пользовательского интерфейса начинают отказывать. Для 32-разрядного процесса добавляется ограничение адресного пространства в 2 ГБ.
 
 ### Что ещё проверить
 

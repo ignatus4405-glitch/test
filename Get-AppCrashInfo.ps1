@@ -253,7 +253,8 @@ $exceptionRaw = $values[6]
 $exceptionValue = ConvertFrom-HexText $exceptionRaw
 $exceptionText = $null
 if ($null -ne $exceptionValue) {
-    $exceptionText = $exceptionDescriptions[('{0:x}' -f $exceptionValue)]
+    # Код исключения — 32-разрядное значение; маска нужна, если оно пришло отрицательным.
+    $exceptionText = $exceptionDescriptions[('{0:x}' -f ($exceptionValue -band 0xFFFFFFFF))]
 }
 if ([string]::IsNullOrEmpty($exceptionText)) {
     $exceptionText = 'Описание для этого кода в скрипте отсутствует — ищите код в документации Windows.'
@@ -283,7 +284,11 @@ if ($null -ne $processStart) {
 $observations = New-Object System.Collections.Generic.List[string]
 
 # Код исключения.
-$codeText = if ($null -ne $exceptionValue) { Format-HexValue $exceptionValue } else { $exceptionRaw }
+if ($null -ne $exceptionValue) {
+    $codeText = '0x{0:x}' -f ($exceptionValue -band 0xFFFFFFFF)
+} else {
+    $codeText = $exceptionRaw
+}
 $observations.Add(('Код {0}: {1}' -f $codeText, $exceptionText))
 if ($null -ne $faultOffsetValue) {
     $observations.Add(('Смещение сбоя {0}: позиция внутри модуля {1}. Без символов поставщика или дампа она показывает, где сработала ошибка, но не почему.' -f (Format-HexValue $faultOffsetValue), $moduleName))
@@ -297,7 +302,6 @@ if ($applicationMachine) {
 }
 
 # Модуль сбоя.
-$moduleFileVersion = $null
 if ($moduleName) {
     if ($systemModules -contains $moduleName.ToLowerInvariant()) {
         $observations.Add("$moduleName — системный модуль. Он часто фиксирует повреждение, созданное другим кодом, поэтому причину ищут в приложении, его библиотеках и драйверах, а не в самой Windows.")
@@ -327,10 +331,9 @@ if ($moduleName) {
         $moduleInfo = (Get-Item -LiteralPath $versionCheckPath).VersionInfo
         # FileVersion системных файлов содержит строку сборки в скобках:
         # "10.0.14393.8244 (rs1_release.250630-1851)". Сравнивается только номер.
-        $moduleFileVersion = $moduleInfo.FileVersion
         $moduleNumber = $moduleInfo.FileVersionRaw
         if ($null -eq $moduleNumber) {
-            $moduleNumber = ($moduleFileVersion -split ' ')[0]
+            $moduleNumber = ($moduleInfo.FileVersion -split ' ')[0]
         }
         $eventModuleVersion = ($values[4] -split ' ')[0]
         if ($moduleNumber) {
@@ -430,10 +433,10 @@ foreach ($item in $history) {
     if ($itemValues.Count -lt 4) {
         continue
     }
-    if ($itemValues[3] -ne $moduleName) {
+    if (-not [string]::Equals($itemValues[3], $moduleName, [StringComparison]::OrdinalIgnoreCase)) {
         continue
     }
-    if ($itemValues[0] -eq $applicationName) {
+    if ([string]::Equals($itemValues[0], $applicationName, [StringComparison]::OrdinalIgnoreCase)) {
         $sameCrashes.Add($item.TimeCreated)
     } else {
         $sameModuleApplications.Add($itemValues[0])
@@ -459,25 +462,32 @@ if ($sameModuleApplications.Count -gt 0) {
 
 # Сборка Windows.
 $currentVersion = $null
+$ubr = $null
 try {
     $currentVersion = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+    # UBR появился в Windows 10; в PowerShell 5.1 строгий режим требует проверки свойства.
+    if ($currentVersion.PSObject.Properties['UBR']) {
+        $ubr = $currentVersion.UBR
+    }
 } catch {
     Write-Verbose "Сведения о версии Windows прочитать не удалось: $($_.Exception.Message)"
 }
 if ($null -ne $currentVersion -and $currentVersion.CurrentBuild) {
     $buildNumber = [string]$currentVersion.CurrentBuild
-    $revision = $currentVersion.UBR
+    $revision = $ubr
     $buildText = if ($null -ne $revision) { "$buildNumber.$revision" } else { $buildNumber }
     $osLine = "Система: Windows $($currentVersion.ProductName), сборка $buildText"
-    if ($null -ne $revision) {
-        $osUpdate = Find-KnowledgeBase -Revision ([int]$revision) -Table $builds14393 -Tolerance 0
-        if ($null -ne $osUpdate) {
-            $osLine += ", $($osUpdate.Text)"
-        } elseif ($buildNumber -eq '14393') {
+    if ($null -ne $revision -and $buildNumber -eq '14393') {
+        if ($builds14393.ContainsKey([int]$revision)) {
+            $osLine += ", $($builds14393[[int]$revision])"
+        } else {
             $osLine += '. Обновление по таблице скрипта не определено — сверьтесь с таблицей выпусков Microsoft.'
         }
     }
-    $observations.Add("$osLine.")
+    if (-not $osLine.EndsWith('.')) {
+        $osLine += '.'
+    }
+    $observations.Add($osLine)
 
     if ($buildNumber -eq '14393') {
         $observations.Add('Windows Server 2016: поддержка заканчивается 12.01.2027, после этой даты обновления безопасности не выпускаются.')
