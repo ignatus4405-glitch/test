@@ -1,6 +1,80 @@
-# Синхронизация времени Windows Server через NTP
+﻿# Синхронизация времени Windows Server через NTP
 
 `Sync-Time.ps1` настраивает встроенную службу времени Windows (`W32Time`) для работы с NTP-серверами. Скрипт включает автоматический запуск службы, сохраняет серверы и запускает синхронизацию. Дальнейшую периодическую синхронизацию выполняет сама служба Windows.
+
+## Разбор события 1000 (Application Error)
+
+`Get-AppCrashInfo.ps1` разбирает запись **Application Error** из журнала **Application** и собирает контекст сбоя. Скрипт только читает данные.
+
+```powershell
+.\Get-AppCrashInfo.ps1                 # последнее событие 1000
+.\Get-AppCrashInfo.ps1 -RecordId 12345  # конкретная запись журнала
+.\Get-AppCrashInfo.ps1 -Days 90         # окно поиска повторяющихся сбоев
+```
+
+Что показывает скрипт:
+
+- расшифровку кода исключения (`0xc0000005`, `0xc0000374` и другие) и смещения сбоя;
+- разрядность упавшего приложения по заголовку PE и, для 32-разрядного приложения, реальный путь системного модуля с учётом перенаправления `System32` в `SysWOW64`;
+- версию модуля сбоя из события и из файла на диске: расхождение означает, что модуль обновили или заменили после сбоя;
+- уровень исправлений Windows по ревизии сборки `14393` и версии системных файлов (таблица в скрипте неполная — для остальных сборок он предложит сверить таблицу выпусков Microsoft);
+- повторяемость сбоя того же приложения и того же модуля за выбранное число дней, включая другие приложения, падавшие в том же модуле;
+- работает ли приложение как служба и от какой учётной записи, остался ли процесс живым, значения `SharedSection` desktop heap.
+
+Поля берутся из XML события, поэтому коды и смещения выводятся в том же виде, что в средстве просмотра событий, — не зависят от языка системы и разрядности PowerShell.
+
+Пример: `USER32.dll` в поле «Модуль сбоя», `scheduler.exe` — сторонняя программа. Системные модули (`USER32`, `GDI32`, `ntdll`, `kernel32`, `combase` и подобные) часто лишь фиксируют повреждение, созданное кодом приложения, его библиотекой или драйвером; поэтому в первую очередь проверяют приложение и его окружение, а не целостность Windows. Сбой `0xc0000005` внутри `USER32` обычно означает некорректный вызов Win32 API: неверный тип структуры, несогласованный размер (`cbSize`), использование уже уничтоженного окна, меню, кисти или дескриптора, работа с окнами из чужого потока. Для программы, запущенной как служба в сеансе 0, добавляются ограничения desktop heap и отсутствие интерактивного рабочего стола.
+
+### Как получить дамп для поставщика приложения
+
+Достаточно дампа одного процесса. Команды нужно выполнить из PowerShell **от имени администратора** и затем дождаться повторения сбоя:
+
+```powershell
+$dump = 'C:\CrashDumps\scheduler'
+New-Item -ItemType Directory -Path $dump -Force | Out-Null
+# Полное имя утилиты берётся из каталога, который перенаправляет 32-разрядный процесс.
+$exe = Join-Path $env:WINDIR 'Sysnative\reg.exe'
+if (-not (Test-Path $exe)) { $exe = Join-Path $env:WINDIR 'System32\reg.exe' }
+& $exe add 'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\scheduler.exe' /f
+& $exe add 'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\scheduler.exe' /v DumpFolder /t REG_EXPAND_SZ /d $dump /f
+& $exe add 'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\scheduler.exe' /v DumpCount /t REG_DWORD /d 5 /f
+& $exe add 'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\scheduler.exe' /v DumpType /t REG_DWORD /d 2 /f
+```
+
+`DumpType=2` — полный дамп: для 32-разрядного процесса он занимает сотни мегабайт, поэтому в `DumpFolder` нужно свободное место, а `DumpCount` ограничивает их число. После сбора данных ключ `LocalDumps\scheduler.exe` удаляют, чтобы дампы не копились. Дампы службы пишутся в профиль её учётной записи, а для `LocalSystem` — в `%WINDIR%\System32\Config\SystemProfile\CrashDumps`, если `DumpFolder` не задан.
+
+Если нужно оценить утечку ресурсов до сбоя, снимайте дескрипторы и объекты GDI/USER процесса через равные промежутки (например, раз в час) и стройте график:
+
+```powershell
+Get-Process scheduler | Select-Object Id, HandleCount, WorkingSet64
+```
+
+Для объектов GDI и USER числа возвращает `GetGuiResources` из `user32.dll`; функция вызывается через `Add-Type`:
+
+```powershell
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class Native {
+    [DllImport("user32.dll")]
+    public static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
+}
+'@
+$p = Get-Process scheduler
+[pscustomobject]@{
+    Gdi  = [Native]::GetGuiResources($p.Handle, 0)
+    User = [Native]::GetGuiResources($p.Handle, 1)
+}
+```
+
+Рост этих чисел без стабилизации — довод в пользу утечки в приложении. Значения, близкие к десяти тысячам на процесс, уже подозрительны: стандартный лимит — 10 000 объектов GDI и 10 000 объектов USER на процесс.
+
+### Что ещё проверить
+
+- Другие записи в журнале **Application** с источниками `Application Error`, `.NET Runtime`, `Application Hang`: повторяется ли один и тот же модуль.
+- Журнал **System**: сбои драйверов и ошибки WHEA (например, события 18 и 46), ошибки диска и памяти — `0xc0000005` может быть следствием аппаратной проблемы.
+- Обновления и антивирус: исключения для каталога приложения и время установки обновлений по сравнению с первым сбоем.
+- Совместимость: поддерживает ли поставщик эту версию Windows Server и что изменилось в окружении перед первым сбоем.
 
 ## Требования
 
