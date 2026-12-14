@@ -225,15 +225,10 @@ function Get-Process {
 }
 
 function Get-ItemProperty {
+    # Значения фиксированы, чтобы проверки не зависели от конкретной машины.
     [CmdletBinding()]
     param([string]$Path)
 
-    # На Windows эти ключи читаются по-настоящему; на других платформах
-    # возвращаются значения теста, чтобы проверить строку про сборку.
-    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-        Microsoft.PowerShell.Management\Get-ItemProperty -Path $Path
-        return
-    }
     if ($Path -like '*CurrentVersion*') {
         return [pscustomobject]@{
             ProductName  = 'Windows Server 2016 Standard'
