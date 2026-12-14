@@ -95,7 +95,7 @@ function Get-PeMachineType {
     # файловой системы WOW64: 32-разрядный процесс видит SysWOW64 как System32.
     param([string]$Path)
 
-    if ([string]::IsNullOrEmpty($Path)) {
+    if ([string]::IsNullOrEmpty($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         return $null
     }
     $machine = $null
