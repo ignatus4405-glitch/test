@@ -3,10 +3,6 @@ name: tests
 on:
   workflow_dispatch:
   push:
-    paths:
-      - '*.ps1'
-      - 'tests/**'
-      - '.github/workflows/test.yml'
 
 jobs:
   parse-and-test:
